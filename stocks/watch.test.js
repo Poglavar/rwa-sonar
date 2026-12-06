@@ -28,7 +28,7 @@ import {
     driveDownloadUrl, dropboxDownloadUrl, fileStamp, htmlToText, isTextual, looksLikePdf,
     emptyPublishedPage, jsOnlyShell, jsonToText, looksLikeText, looksLikeChurn, normaliseByKind, normaliseLines, parseArchiveLocation,
     pdfTextToText, rawExtension, reusableCheckpoint, runFailed, runOutcome, severityForChange, sha256Hex, sourceId,
-    sourceWatchStatsFileName, stripPublisherChrome, publisherNormalizerVersion, archivePushback, isArchiveHost, settleThrottle, settleUnanswered,
+    sourceWatchStatsFileName, stripPublisherChrome, publisherNormalizerVersion, archivePushback, isArchiveHost, isWideCdxListing, settleThrottle, settleUnanswered,
     ARCHIVE_PAUSED, HTML_EXTRACTOR_VERSION, THROTTLE_PERSISTS_AFTER, UNANSWERED_BLOCKED_AFTER,
     verificationUrlFor,
     dossierQuotes,
@@ -574,6 +574,26 @@ describe('decideOutcome', () => {
         expect(decideOutcome({ httpStatus: 503, retriedAfterBackoff: true, host: 'docs.ondo.finance' }).status).toBe('error');
         expect(decideOutcome({ networkErrorCode: 'ECONNREFUSED', retriedAfterBackoff: true, host: 'continentalstock.com' }).status).toBe('error');
         expect(decideOutcome({ networkErrorCode: 'ETIMEDOUT', retriedAfterBackoff: true, host: 'rmiparliament.org' }).status).toBe('error');
+    });
+
+    test('a whole-site archive.org listing that fails is that source\'s failure, not archive.org refusing the run', () => {
+        // 2026-12-04..06: the remora.markets listings answered 503 every night, each run then paused
+        // all later archive reads and 24 unrelated sources failed after three runs.
+        const star = 'https://web.archive.org/cdx/search/cdx?url=remora.markets*';
+        const domain = 'https://web.archive.org/cdx/search/cdx?url=remora.markets&matchType=domain';
+        const onePage = 'https://web.archive.org/cdx/search/cdx?url=remora.markets/whitepaper/&output=json';
+        expect(isWideCdxListing(star)).toBe(true);
+        expect(isWideCdxListing(domain)).toBe(true);
+        expect(isWideCdxListing(onePage)).toBe(false);
+        expect(isWideCdxListing('https://remora.markets/*')).toBe(false);
+        expect(archivePushback({ host: 'web.archive.org', httpStatus: 503, url: star })).toBe(false);
+        expect(archivePushback({ host: 'web.archive.org', networkErrorCode: 'ETIMEDOUT', url: domain })).toBe(false);
+        expect(decideOutcome({ httpStatus: 503, retriedAfterBackoff: true, host: 'web.archive.org', url: star }))
+            .toEqual({ status: 'error', reason: 'http-503' });
+        // A one-page lookup or a capture read refused the same way still pauses the run's archive reads,
+        // and a wide listing skipped because of an earlier pause is still a throttle, not a failure.
+        expect(archivePushback({ host: 'web.archive.org', httpStatus: 503, url: onePage })).toBe(true);
+        expect(decideOutcome({ networkErrorCode: ARCHIVE_PAUSED, host: 'web.archive.org', url: star }).status).toBe('throttled');
     });
 
     test('a transient network error is deferred twice, then blocked once as a failure; an answer resets the count', () => {

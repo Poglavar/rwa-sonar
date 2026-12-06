@@ -1150,10 +1150,33 @@ export const ARCHIVE_PAUSED = 'EARCHIVE_PAUSED';
 const ARCHIVE_PUSHBACK_CODES = ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET', ARCHIVE_PAUSED];
 const ARCHIVE_PUSHBACK_STATUSES = [429, 502, 503, 504];
 
-export function archivePushback({ host = null, httpStatus = null, networkErrorCode = null } = {}) {
+export function archivePushback({ host = null, httpStatus = null, networkErrorCode = null, url = null } = {}) {
     if (!isArchiveHost(host)) return false;
+    if (networkErrorCode === ARCHIVE_PAUSED) return true;
+    // A listing of a whole site is too heavy for the CDX server: its failure is that source's own
+    // (deferred, then blocked, like any other host's timeout or 5xx), not archive.org refusing us.
+    if (isWideCdxListing(url)) return false;
     if (networkErrorCode) return ARCHIVE_PUSHBACK_CODES.includes(networkErrorCode);
     return ARCHIVE_PUSHBACK_STATUSES.includes(httpStatus);
+}
+
+/**
+ * A CDX query that lists every capture under a site (`url=host*`, or matchType prefix/host/domain),
+ * as opposed to the captures of one page. archive.org answers those for a large site with 503 or not
+ * at all: on 2026-12-04..06 the remora.markets listings failed each night and paused every later
+ * archive read, 24 sources a run; from the laptop the same night one page's lookup took 0.9 s and the
+ * two remora.markets listings 45 s and over 60 s.
+ */
+export function isWideCdxListing(url) {
+    let parsed;
+    try {
+        parsed = new URL(String(url ?? ''));
+    } catch {
+        return false;
+    }
+    if (!isArchiveHost(parsed.hostname) || !parsed.pathname.startsWith('/cdx/search/cdx')) return false;
+    const target = parsed.searchParams.get('url') ?? '';
+    return target.endsWith('*') || ['prefix', 'host', 'domain'].includes(parsed.searchParams.get('matchType'));
 }
 
 /**
@@ -1367,10 +1390,10 @@ export function apiAnswerIsDocument({ httpStatus = null, contentType = null, url
  */
 export function decideOutcome({ httpStatus = null, networkErrorCode = null, blocked = false,
     sameHash = false, retriedAfterBackoff = false, unreadable = null, vendor = null,
-    host = null, apiAnswer = false } = {}) {
+    host = null, url = null, apiAnswer = false } = {}) {
     // archive.org refusing OUR traffic is not a finding about the capture (`archivePushback`): the
     // source is not looked at this run and is retried next run (`settleThrottle`).
-    if (archivePushback({ host, httpStatus, networkErrorCode })) {
+    if (archivePushback({ host, httpStatus, networkErrorCode, url })) {
         const what = networkErrorCode === ARCHIVE_PAUSED ? 'not requested: archive.org pushed back earlier this run'
             : `archive.org pushed back (${networkErrorCode ?? `http-${httpStatus}`}${retriedAfterBackoff ? ' after backoff' : ''})`;
         return { status: 'throttled', reason: `${what} — our traffic, not the source; retried next run` };

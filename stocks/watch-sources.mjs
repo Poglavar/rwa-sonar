@@ -389,7 +389,7 @@ async function fetchWithBackoff(url, conditional, timeoutMs) {
     if (response.networkErrorCode === ARCHIVE_PAUSED) return { ...response, retriedAfterBackoff: false };
     let retried = false;
     for (const wait of archive ? ARCHIVE_BACKOFF_MS : BACKOFF_MS) {
-        const pushback = archivePushback({ host, httpStatus: response.httpStatus, networkErrorCode: response.networkErrorCode });
+        const pushback = archivePushback({ host, httpStatus: response.httpStatus, networkErrorCode: response.networkErrorCode, url });
         const transientNetwork = ['ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(response.networkErrorCode);
         if (!pushback && response.httpStatus !== 429 && response.httpStatus !== 503 && !transientNetwork) break;
         // A challenge page served as 429/503 (Vercel's Security Checkpoint) is a wall, not a rate
@@ -403,7 +403,7 @@ async function fetchWithBackoff(url, conditional, timeoutMs) {
         retried = true;
     }
     if (archive && !archiveTraffic.pausedBy
-        && archivePushback({ host, httpStatus: response.httpStatus, networkErrorCode: response.networkErrorCode })) {
+        && archivePushback({ host, httpStatus: response.httpStatus, networkErrorCode: response.networkErrorCode, url })) {
         archiveTraffic.pausedBy = `${response.networkErrorCode ?? `http-${response.httpStatus}`} on ${url}`;
         logWarn(`archive.org still pushing back after ${ARCHIVE_BACKOFF_MS.map((ms) => `${ms / 1000}s`).join(' + ')} of backoff`
             + ` (${archiveTraffic.pausedBy}) — no more archive reads this run; the rest are retried next run`);
@@ -774,6 +774,7 @@ async function watchOne(source, prev, options) {
     });
     const outcome = decideOutcome({
         host: hostOf(source.url),
+        url: source.url,
         httpStatus: res.httpStatus,
         networkErrorCode: res.networkErrorCode,
         blocked,
