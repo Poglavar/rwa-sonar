@@ -415,6 +415,17 @@ export function parseCompaniesHouseOfficers(json) {
         .sort();
 }
 
+/** A registry answer's body → parsed JSON. A body that is not JSON throws with the HTTP status and the
+ *  start of the body, so a block page (200), a maintenance page (503) and a broken feed read differently in
+ *  the run's failure list (the Gazette sent non-JSON for GTN Europe 2026-11-29 → 12-04, status unrecorded). */
+export function parseJsonBody(url, status, body) {
+    try {
+        return JSON.parse(body);
+    } catch {
+        throw new Error(`${url}: HTTP ${status}, not JSON — ${String(body).replace(/\s+/g, ' ').slice(0, 120)}`);
+    }
+}
+
 /** A Gazette notice search (JSON feed) → notices: {id, code, category, published, title, url}. */
 export function parseGazetteSearch(json) {
     if (!json || typeof json !== 'object' || !('f:total' in json)) throw new Error('Gazette search: not a notice feed');

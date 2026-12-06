@@ -20,7 +20,7 @@ import {
     companiesHouseProfileUrl, companiesHouseState, deriveEntities, formatTelegramSummary, observationRow, parseObservationResult, processObservation,
     gazetteNoticeDataUrl, gazetteSearchUrl, gazetteState, gleifParentExceptionUrl, gleifParentUrl, gleifRecordUrl, gleifSearchNames, gleifSearchUrl,
     gleifState, matchGleif, matchZefix, parseCompaniesHouseOfficers, parseCompaniesHouseProfile,
-    parseGazetteNoticeData, parseGazetteSearch, parseGleifRecord, parseGleifReportingException, parseGleifSearch, parseZefixFirm,
+    parseGazetteNoticeData, parseGazetteSearch, parseGleifRecord, parseGleifReportingException, parseGleifSearch, parseJsonBody, parseZefixFirm,
     resolutionEntry, sourceUrl, watchTasks, zefixFirmUrl, zefixSearchBody, zefixState
 } from './lib/entities.mjs';
 import { readEnvFile } from './lib/env.mjs';
@@ -156,11 +156,7 @@ async function request(url, { method = 'GET', headers = {}, body = null, accept 
 async function getJson(url, opts = {}) {
     const { status, body } = await request(url, opts);
     if (status === 404) return null;
-    try {
-        return JSON.parse(body);
-    } catch {
-        throw new Error(`${url}: not JSON — ${body.replace(/\s+/g, ' ').slice(0, 120)}`);
-    }
+    return parseJsonBody(url, status, body);
 }
 
 // ---------------------------------------------------------------------------------------------

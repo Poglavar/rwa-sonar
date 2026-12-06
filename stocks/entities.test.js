@@ -16,7 +16,7 @@ import {
     processObservation,
     gleifState, jurisdictionCode, jurisdictionConsistent, legalNameKey, matchGleif, matchZefix,
     padCompanyNumber, parseCompaniesHouseOfficers, parseCompaniesHouseProfile, parseGazetteNoticeData,
-    parseGazetteSearch, parseGleifRecord, parseGleifReportingException, parseGleifSearch, parseZefixFirm,
+    parseGazetteSearch, parseGleifRecord, parseGleifReportingException, parseGleifSearch, parseJsonBody, parseZefixFirm,
     registriesFromGleif, resolutionEntry, stableStringify, stateHash, watchTasks, zefixPublicationSeverity,
     zefixState
 } from './lib/entities.mjs';
@@ -192,6 +192,14 @@ describe('Zefix', () => {
         expect(zefixPublicationSeverity(['aufloesung'])).toBe('critical');
         expect(zefixPublicationSeverity(['fusion'])).toBe('warning');
         expect(zefixPublicationSeverity(['aenderungorgane'])).toBe('info');
+    });
+});
+
+describe('registry answers that are not JSON', () => {
+    test('the failure names the HTTP status, so a maintenance page reads differently from a broken feed', () => {
+        expect(parseJsonBody('https://x.test/a.json', 200, '{"a":1}')).toEqual({ a: 1 });
+        expect(() => parseJsonBody('https://x.test/a.json', 503, '<html>\n  <body>Maintenance</body></html>'))
+            .toThrow('https://x.test/a.json: HTTP 503, not JSON — <html> <body>Maintenance</body></html>');
     });
 });
 
