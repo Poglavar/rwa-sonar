@@ -485,31 +485,38 @@ export function parseBrokerCheckFirm(json) {
     };
 }
 
-/** FINRA Disciplinary Actions Online: one results page (HTML table) → notices. An empty page is not an error. */
+/**
+ * FINRA Disciplinary Actions Online: one results page (HTML table) → notices. An empty result is not
+ * an error. The markup is FINRA's SearchStax view (since 2026-12-18; the Drupal view before it had
+ * other column ids and answered its old query with 404).
+ */
 export function parseFinraDisciplinary(html) {
     const body = String(html ?? '');
     const tbody = body.match(/<tbody>([\s\S]*?)<\/tbody>/);
-    if (!tbody && !/views-view-table|view-empty/.test(body)) throw new Error('FINRA disciplinary actions: no results table — the page changed');
-    const rows = [...(tbody?.[1] ?? '').matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((m) => m[1]);
+    if (!tbody || !/views-view-table/.test(body)) throw new Error('FINRA disciplinary actions: no results table — the page changed');
+    // A result row is a bare <tr>; "No Results Found" is one <tr class="odd"> holding a views-empty cell.
+    const rows = [...tbody[1].matchAll(/<tr>([\s\S]*?)<\/tr>/g)].map((m) => m[1]);
+    if (rows.length === 0 && !/class="views-empty"/.test(tbody[1])) throw new Error('FINRA disciplinary actions: no rows and no empty-result notice — the table changed');
     return rows.map((row) => {
         // Cells are addressed by their `headers` attribute (the column id), not by position.
         const cell = (column) => row.match(new RegExp(`<td headers="${column}-table-column"[^>]*>([\\s\\S]*?)</td>`))?.[1] ?? '';
-        const link = cell('view-field-fda-attachment-file-media').match(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/);
-        // A firm is `<span class="cell">Name</span>`, an individual `<span class="cell wraplines">`; the icon cell holds only an <i>.
-        const parties = [...cell('view-views-conditional-field-3').matchAll(/<span class="cell(?: wraplines)?">([^<]+)<\/span>/g)]
+        const link = cell('view-case-id').match(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/);
+        // One <div> per party, after an icon: fa-building for a firm, fa-user for an individual.
+        const parties = [...cell('view-nothing').matchAll(/<div>([\s\S]*?)<\/div>/g)]
             .map((m) => plainText(m[1])).filter(Boolean);
         const caseId = link ? plainText(link[2]) : null;
         if (!caseId) throw new Error('FINRA disciplinary actions: a row without a case id — the table changed');
-        const type = plainText(cell('view-field-fda-document-type-tax'));
+        const type = plainText(cell('view-document-type'));
         return {
             id: caseId,
             type: 'enforcement',
             title: `${type || 'Disciplinary action'}: ${parties.join('; ') || caseId}`,
             subjects: parties,
             text: plainText(cell('view-views-conditional-field')) || null,
-            url: `https://www.finra.org${decodeEntities(link[1])}`,
+            // The document link is absolute now (data-portal.finra.org); a relative one would be on www.
+            url: new URL(decodeEntities(link[1]), 'https://www.finra.org').href,
             publishedAt: null,
-            publishedDate: numericDate(plainText(cell('view-field-core-official-dt')), 'mdy')
+            publishedDate: numericDate(plainText(cell('view-action-date')), 'mdy')
         };
     });
 }
@@ -691,7 +698,6 @@ export function parseAsicReleases(json) {
 
 const DAY_MS = 86_400_000;
 const addDays = (isoDay, n) => new Date(Date.parse(`${isoDay}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
-const mdy = (isoDay) => `${isoDay.slice(5, 7)}/${isoDay.slice(8, 10)}/${isoDay.slice(0, 4)}`;
 
 /** The window a query source looks back over: long enough that a missed day or two loses nothing. */
 export const QUERY_WINDOW_DAYS = 30;
@@ -734,9 +740,11 @@ export const SOURCES = [
         id: 'finra-disciplinary', regulator: 'FINRA', jurisdiction: 'US', label: 'FINRA disciplinary actions',
         url: 'https://www.finra.org/rules-guidance/oversight-enforcement/finra-disciplinary-actions', format: 'html',
         window: 'query', cadence: 'daily', maxSilentDays: 30, maxPages: 100, paceMs: 4000,
-        pageUrl: ({ today, windowDays }, page) => 'https://www.finra.org/rules-guidance/oversight-enforcement/finra-disciplinary-actions?search=&firms='
-            + `&individuals=&field_fda_case_id_txt=&field_core_official_dt%5Bmin%5D=${mdy(addDays(today, -(windowDays ?? QUERY_WINDOW_DAYS)))}`
-            + `&field_core_official_dt%5Bmax%5D=${mdy(today)}&field_fda_document_type_tax=All&page=${page}`,
+        // The search form's own fields; its date inputs take ISO days (2026-12-18: the old
+        // field_core_official_dt[min]/[max] query with m/d/Y dates answers 404).
+        pageUrl: ({ today, windowDays }, page) => 'https://www.finra.org/rules-guidance/oversight-enforcement/finra-disciplinary-actions?search_api_fulltext=&firms='
+            + `&individuals=&field_fda_case_id_txt=&action_date%5Bmin%5D=${addDays(today, -(windowDays ?? QUERY_WINDOW_DAYS))}`
+            + `&action_date%5Bmax%5D=${today}&facets_document_type=All&page=${page}`,
         parsePage: parseFinraDisciplinary, pageSize: 15
     },
     {

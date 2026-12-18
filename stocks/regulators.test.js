@@ -261,10 +261,26 @@ describe('parsers read the real payloads', () => {
     });
 
     test('FINRA disciplinary actions: the Alpaca AWC is read with its firm and date', () => {
-        const [n] = parseFinraDisciplinary(fixture('finra-disciplinary-alpaca.html'));
+        const [n] = parseFinraDisciplinary(fixture('finra-fda-alpaca.html'));
         expect(n).toMatchObject({ id: '2021072094901', type: 'enforcement', subjects: ['Alpaca Securities LLC'], publishedDate: '2026-03-17' });
         expect(n.text).toContain('1.87 million transactions');
-        expect(parseFinraDisciplinary(fixture('finra-disciplinary-page.html')).map((x) => x.subjects[0])).toContain('Harvey Alan Brode');
+        expect(n.url).toBe('https://data-portal.finra.org/fda_documents/2021072094901%20Alpaca%20Securities%20LLC%20CRD%20288202%20AWC%20ks.pdf');
+        const page = parseFinraDisciplinary(fixture('finra-fda-page.html'));
+        expect(page).toHaveLength(15);
+        expect(page.map((x) => x.subjects[0])).toEqual(expect.arrayContaining(['Scotia Capital (USA) Inc.', 'Devin Saunders']));
+    });
+
+    test('FINRA disciplinary actions: "No Results Found" is zero notices, a table without rows or that notice is an error', () => {
+        expect(parseFinraDisciplinary(fixture('finra-fda-empty.html'))).toEqual([]);
+        expect(() => parseFinraDisciplinary('<table class="views-view-table"><tbody></tbody></table>')).toThrow(/table changed/);
+    });
+
+    test('FINRA disciplinary actions are queried with the search form\'s own fields and ISO days', () => {
+        const finra = SOURCES.find((r) => r.id === 'finra-disciplinary');
+        const url = new URL(finra.pageUrl({ today: '2026-12-18', windowDays: 30 }, 2));
+        expect(Object.fromEntries(url.searchParams)).toMatchObject({
+            'action_date[min]': '2026-11-18', 'action_date[max]': '2026-12-18', facets_document_type: 'All', page: '2'
+        });
     });
 
     test('a changed page is an error, never zero notices', () => {
@@ -278,7 +294,7 @@ describe('parsers read the real payloads', () => {
 
 describe('true hits in the real payloads', () => {
     test('the FINRA AWC names Alpaca Securities LLC strongly, for both issuers that use it', () => {
-        const matches = matchNotices(parseFinraDisciplinary(fixture('finra-disciplinary-alpaca.html')), NAMES);
+        const matches = matchNotices(parseFinraDisciplinary(fixture('finra-fda-alpaca.html')), NAMES);
         const alpaca = matches.find((m) => m.name.phrase === 'Alpaca Securities LLC');
         expect(alpaca).toMatchObject({ strength: 'strong', matchedIn: 'subject' });
         expect(alpaca.name.issuers).toEqual(['ondo-global-markets', 'xstocks-backed']);
@@ -296,7 +312,7 @@ describe('true hits in the real payloads', () => {
 
 describe('foldMatches: what becomes an event', () => {
     const regulator = { id: 'finra-disciplinary', label: 'FINRA disciplinary actions' };
-    const awc = () => matchNotices(parseFinraDisciplinary(fixture('finra-disciplinary-alpaca.html')), NAMES);
+    const awc = () => matchNotices(parseFinraDisciplinary(fixture('finra-fda-alpaca.html')), NAMES);
 
     test('a first read is a baseline: recorded, nothing raised', () => {
         const previous = new Map();
@@ -404,7 +420,7 @@ describe('SQL and DDL', () => {
     });
 
     test('events go through the shared change_event loader', () => {
-        const { events } = foldMatches(matchNotices(parseFinraDisciplinary(fixture('finra-disciplinary-alpaca.html')), NAMES),
+        const { events } = foldMatches(matchNotices(parseFinraDisciplinary(fixture('finra-fda-alpaca.html')), NAMES),
             { regulator: { id: 'finra-disciplinary', label: 'FINRA' }, previous: new Map(), baseline: false, detectedAt: AT });
         const { sql } = buildChangeEventSql(events);
         expect(sql).toContain('"kind":"regulator-notice"');
