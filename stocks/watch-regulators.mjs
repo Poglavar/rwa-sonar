@@ -15,6 +15,7 @@
 
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { backoffMs, retryable, reviewIndex } from './lib/caselaw.mjs';
 import { wrapTransaction } from './lib/db-load.mjs';
@@ -34,6 +35,14 @@ import { userAgentFor } from './lib/watch.mjs';
 
 const HERE = import.meta.dirname;
 const REPO = join(HERE, '..');
+// Which requests got an answer, for the receipt's sourceAvailability block (the shared tracker in the
+// agents repo; the bot monitor turns these blocks into its source outage log).
+const AGENTS_DIR = process.env.AGENTS_DIR || join(REPO, '..', 'agents');
+const { createSourceTracker } = await import(pathToFileURL(join(AGENTS_DIR, 'lib/source-availability/tracker.mjs')).href);
+const sourceAvailability = createSourceTracker();
+// A page that stops parsing (or answers 404) is one source's fault, not its host's: tracked as
+// "host · source id", so FINRA's moved search does not count against every other FINRA page.
+const pageLabel = (source, url) => `${new URL(url).hostname} · ${source.id}`;
 const ISSUERS_DIR = join(HERE, 'data', 'issuers');
 const EXTRA_FILE = join(HERE, 'data', 'caselaw-extra.json');
 const REVIEWED_FILE = join(HERE, 'data', 'regulators-reviewed.json');
@@ -161,6 +170,7 @@ async function pacedFetch(url, { method = 'GET', body = null, headers = {}, pace
     // sec.gov's fair-access limit is 10 requests a second; one a second is well inside it.
     const pace = /(^|\.)sec\.gov$/.test(host) ? SEC_PACE_MS : paceMs;
     let lastError = null;
+    let lastStatus = null;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
         const since = Date.now() - (lastRequestEnd.get(host) ?? 0);
         if (since < pace) await sleep(pace - since);
@@ -177,22 +187,28 @@ async function pacedFetch(url, { method = 'GET', body = null, headers = {}, pace
             if (res.status >= 300 && res.status < 400) {
                 lastRequestEnd.set(host, Date.now());
                 const to = res.headers.get('location') ?? '?';
+                if (/waf/i.test(to)) sourceAvailability.fail(url, 'refused', `HTTP ${res.status} to the WAF`);
+                else sourceAvailability.response(url, res);
                 throw Object.assign(new Error(`HTTP ${res.status} redirect to ${to}${/waf/i.test(to) ? ' (blocked by the host\'s WAF from this IP)' : ''}`), { final: true });
             }
             // Lenient decoding: some pages (CIMA) mix charsets; a mangled accent never matters to a name match.
             const text = new TextDecoder('utf-8').decode(await res.arrayBuffer());
             lastRequestEnd.set(host, Date.now());
             const transient = res.ok && transientBody ? transientBody(text) : null;
+            if (transient) sourceAvailability.fail(url, 'server-error', transient);
+            else sourceAvailability.response(url, res);
             if (res.ok && !transient) return text;
             if (transient) {
                 lastError = transient;
             } else {
+                lastStatus = res.status;
                 const challenge = res.headers.get('cf-mitigated') === 'challenge' || /Attention Required! \| Cloudflare/.test(text);
                 lastError = `HTTP ${res.status}${challenge ? ' (Cloudflare challenge/block)' : ''}: ${text.replace(/\s+/g, ' ').slice(0, 140)}`;
                 if (!retryable(res.status)) break;
             }
         } catch (err) {
             if (err.final) throw new Error(`${url}: ${err.message}`);
+            sourceAvailability.error(url, err);
             lastRequestEnd.set(host, Date.now());
             lastError = err.name === 'TimeoutError' ? `timeout after ${TIMEOUT_MS} ms` : `${err.cause?.code ?? err.name}: ${err.message}`;
         }
@@ -203,7 +219,7 @@ async function pacedFetch(url, { method = 'GET', body = null, headers = {}, pace
             await sleep(wait);
         }
     }
-    throw new Error(`${url}: ${lastError}`);
+    throw Object.assign(new Error(`${url}: ${lastError}`), { status: lastStatus });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -252,6 +268,7 @@ async function collect(source, ctx) {
         try {
             body = await pacedFetch(url, { paceMs: source.paceMs ?? DEFAULT_PACE_MS, transientBody: source.transientBody ?? null, ...opts });
         } catch (err) {
+            if (err.status === 404 || err.status === 410) sourceAvailability.fail(pageLabel(source, url), 'changed', `HTTP ${err.status}`);
             throw Object.assign(err, { stage: 'fetch' });
         }
         raw.push({ url, body });
@@ -260,9 +277,13 @@ async function collect(source, ctx) {
     try {
         const { notices, note } = await collectNotices(source, ctx, get);
         ctx.note = note;
+        if (raw.length) sourceAvailability.ok(pageLabel(source, raw[0].url));
         return { notices, raw, requests: raw.length };
     } catch (err) {
-        if (!err.stage) Object.assign(err, { stage: 'parse' });
+        if (!err.stage) {
+            Object.assign(err, { stage: 'parse' });
+            if (raw.length) sourceAvailability.fail(pageLabel(source, raw[0].url), 'changed', err.message);
+        }
         err.raw = raw;
         throw err;
     }
@@ -565,7 +586,8 @@ async function main() {
         sourcesBlocked: run.blocked.length,
         knownBlocked: run.blocked,
         sources: Object.fromEntries(Object.entries(results).map(([id, r]) => [id, { ...r, summary: undefined }])),
-        notPolled: NOT_FEASIBLE.map((n) => n.regulator)
+        notPolled: NOT_FEASIBLE.map((n) => n.regulator),
+        sourceAvailability: sourceAvailability.block()
     };
     await writeJson(files.stats, stats);
     await rm(files.checkpoint, { force: true });
@@ -606,7 +628,8 @@ main().catch(async (err) => {
             durationMs: Date.now() - RUN_STARTED_MS,
             requests: counters.requests,
             failures: 1,
-            failureReasons: [err.message]
+            failureReasons: [err.message],
+            sourceAvailability: sourceAvailability.block()
         });
     } catch (statsError) {
         logError(`watch-regulators: could not record the failed outcome: ${statsError.message}`);
